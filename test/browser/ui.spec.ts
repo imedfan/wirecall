@@ -98,6 +98,9 @@ test("the lobby shows the camera when it is already allowed, with one main butto
   await page.getByRole("button", { name: "Вертикальный кадр" }).tap();
   await expect(page.getByRole("button", { name: "Горизонтальный кадр" })).toBeVisible();
   await expect(page.locator("video.local")).toHaveCSS("object-fit", "contain");
+  await page.getByRole("button", { name: "Горизонтальный кадр" }).tap();
+  await expect(page.getByRole("button", { name: "Вертикальный кадр" })).toBeVisible();
+  await expect(page.locator("video.local")).toHaveCSS("object-fit", "cover");
   // Joining keeps the stream of the preview: the camera is not opened a second time.
   await join(page);
   await expect(ui(page)).toHaveAttribute("data-phase", "waiting");
@@ -144,20 +147,27 @@ test("camera framing changes the outgoing picture and preview together", async (
   }
 });
 
-test("a portrait-only camera keeps both edges of the picture in landscape mode", async () => {
+test("upright phone fills landscape and returns to the original portrait twice", async () => {
   const browser = await launch();
   try {
-    const page = await browser.newPage({ ...phone, permissions: ["camera", "microphone"] });
-    const path = await createRoom(page);
-    await page.addInitScript(() => {
+    const uprightCamera = () => {
       navigator.mediaDevices.getUserMedia = async () => {
         const canvas = document.createElement("canvas");
         canvas.width = 720;
         canvas.height = 1280;
         const ctx = canvas.getContext("2d")!;
         const stream = canvas.captureStream(15);
-        stream.getVideoTracks()[0].applyConstraints = async () => { throw new DOMException("Portrait only", "OverconstrainedError"); };
+        const camera = stream.getVideoTracks()[0];
+        // The sensor reports landscape dimensions while the actual video is upright.
+        camera.getSettings = () => ({ width: 1280, height: 720 });
+        let zoomed = false;
+        camera.applyConstraints = async (constraints) => {
+          zoomed = (constraints?.aspectRatio as ConstrainDoubleRange | undefined)?.ideal === 9 / 16;
+        };
         window.setInterval(() => {
+          ctx.fillStyle = "lime";
+          ctx.fillRect(0, 0, 720, 1280);
+          if (zoomed) return;
           ctx.fillStyle = "red";
           ctx.fillRect(0, 0, 720, 128);
           ctx.fillStyle = "blue";
@@ -165,15 +175,29 @@ test("a portrait-only camera keeps both edges of the picture in landscape mode",
         }, 66);
         return stream;
       };
+    };
+    const { left, right } = await openLive(browser, phone, async (page) => {
+      await page.addInitScript(uprightCamera);
     });
-    await page.goto(path);
-    await page.getByRole("button", { name: "Горизонтальный кадр" }).tap();
-    await expect.poll(() => page.locator("video.local").evaluate((video: HTMLVideoElement) => {
-      if (video.videoWidth !== 1280 || video.videoHeight !== 720) return false;
-      const ctx = document.createElement("canvas").getContext("2d")!;
-      ctx.drawImage(video, 0, 0, 160, 90);
-      return ctx.getImageData(80, 4, 1, 1).data[0] > 200 && ctx.getImageData(80, 85, 1, 1).data[2] > 200;
-    })).toBe(true);
+    const check = async (wide: boolean) => {
+      for (const video of [left.locator("video.local"), right.locator("video.remote")]) {
+        await expect.poll(() => video.evaluate((node: HTMLVideoElement, landscape) => {
+          if (Math.abs(node.videoWidth / node.videoHeight - (landscape ? 16 / 9 : 9 / 16)) > 0.01 || !node.videoHeight) return false;
+          const ctx = document.createElement("canvas").getContext("2d")!;
+          ctx.drawImage(node, 0, 0, 160, 90);
+          const pixel = (x: number, y: number) => ctx.getImageData(x, y, 1, 1).data;
+          if (landscape) return pixel(4, 45)[1] > 180 && pixel(155, 45)[1] > 180;
+          return pixel(80, 4)[0] > 180 && pixel(80, 85)[2] > 180;
+        }, wide)).toBe(true);
+      }
+    };
+    await check(false);
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await left.getByRole("button", { name: "Горизонтальный кадр" }).tap();
+      await check(true);
+      await left.getByRole("button", { name: "Вертикальный кадр" }).tap();
+      await check(false);
+    }
   } finally {
     await browser.close();
   }

@@ -612,7 +612,7 @@ export function renderCall(root: HTMLElement, roomId: string, group = false): vo
   for (const node of [frameButton, lobbyFrame]) {
     node.addEventListener("click", async () => {
       if (!selfRatio) return;
-      if (await session.setLandscape(selfRatio < 1)) self.classList.add("framed");
+      if (await session.setLandscape(selfRatio < 1)) self.classList.toggle("framed");
     });
   }
   flip.addEventListener("click", () => void session.switchCamera());
