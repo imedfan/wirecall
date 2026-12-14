@@ -8,7 +8,8 @@ import { isResumeToken } from "../shared/ids";
 import { GROUP_CAPACITY, PAIR_CAPACITY } from "../shared/room-state";
 import type { StatSummary } from "../shared/stats";
 import { audioConstraints, type FacingMode, openCallMedia, videoConstraints } from "./open-media";
-import { applyMediaIntent, freshMediaIntent, toggleMediaIntent, type MediaIntent, type VideoTrackControl } from "./media-intent";
+import { applyMediaIntent, freshMediaIntent, toggleMediaIntent, type MediaIntent } from "./media-intent";
+import { CameraFrame } from "./camera-frame";
 import { PeerLink, type LinkHost, type LinkPhase, type TurnMode } from "./peer-link";
 
 export type CallPhase = "idle" | "starting" | "waiting" | "connecting" | "live" | "trouble" | "ended";
@@ -92,7 +93,8 @@ export class CallSession {
   private started = false;
   private epoch = 0;
   private intent: MediaIntent = freshMediaIntent();
-  private heldVideo: VideoTrackControl | null = null;
+  private camera: MediaStreamTrack | null = null;
+  private frame: CameraFrame | null = null;
   private savedIce: IceServer[] = [];
   private listening = false;
   private previewJob: Promise<boolean> | null = null;
@@ -181,7 +183,7 @@ export class CallSession {
     if (this.previewJob) await this.previewJob.catch(() => false);
     if (!this.isCurrent(epoch)) return;
     const kept = this.localStream;
-    if (kept && kept.getTracks().length > 0 && kept.getTracks().every((track) => track.readyState === "live")) {
+    if (kept && this.camera?.readyState !== "ended" && kept.getTracks().length > 0 && kept.getTracks().every((track) => track.readyState === "live")) {
       this.hooks.onMediaIssue(null);
       void this.reportCameras();
     } else {
@@ -228,7 +230,7 @@ export class CallSession {
       applyMediaIntent(track, this.intent);
       this.watchTrack(track);
     }
-    this.heldVideo = stream.getVideoTracks()[0] ?? null;
+    this.camera = stream.getVideoTracks()[0] ?? null;
     this.localVideo.srcObject = stream;
     this.markFacing(stream.getVideoTracks()[0]);
     void this.localVideo.play().catch(() => undefined);
@@ -243,8 +245,8 @@ export class CallSession {
 
   toggleVideo(): boolean {
     const enabled = toggleMediaIntent(this.intent, "video");
-    const track = this.heldVideo ?? this.localStream?.getVideoTracks()[0] ?? null;
-    if (track) applyMediaIntent(track, this.intent);
+    if (this.camera) applyMediaIntent(this.camera, this.intent);
+    if (this.frame) applyMediaIntent(this.frame.track, this.intent);
     return enabled;
   }
 
@@ -262,13 +264,54 @@ export class CallSession {
     if (!asked) this.reconnectSocket();
   }
 
+  async setLandscape(landscape: boolean): Promise<boolean> {
+    const stream = this.localStream;
+    const camera = this.camera;
+    if (!stream || !camera || this.switching || this.restoring) return false;
+    if (this.frame) {
+      this.frame.resize(landscape);
+      return true;
+    }
+
+    // Keep direct camera capture until the first format change. Later changes resize
+    // the same canvas, so every peer can keep its sender and quality settings.
+    this.switching = true;
+    let frame: CameraFrame | undefined;
+    try {
+      frame = new CameraFrame(landscape);
+      await frame.connect(camera);
+      if (stream !== this.localStream) return false;
+      const output = frame.track;
+      applyMediaIntent(output, this.intent);
+      this.frame = frame;
+      this.showTrack(stream, output);
+      const swaps = await Promise.allSettled([...this.links.values()].map((link) => link.swapTrack(camera, output, stream)));
+      if (stream !== this.localStream) return false;
+      if (swaps.some((swap) => swap.status === "rejected")) {
+        // Never show a crop while one participant still receives the full picture.
+        this.frame = null;
+        this.showTrack(stream, camera);
+        await Promise.allSettled([...this.links.values()].map((link) => link.swapTrack(output, camera, stream)));
+        throw new Error("Camera track replacement failed");
+      }
+      await this.applyTiers(this.epoch);
+      return stream === this.localStream;
+    } catch {
+      if (stream === this.localStream) this.hooks.onStatus("Не удалось изменить формат кадра");
+      return false;
+    } finally {
+      if (frame !== this.frame) frame?.close();
+      this.switching = false;
+    }
+  }
+
   async switchCamera(): Promise<void> {
     const stream = this.localStream;
-    if (!this.isCurrent(this.epoch) || !stream || this.switching) return;
+    if (!this.isCurrent(this.epoch) || !stream || this.switching || this.restoring) return;
     const epoch = this.epoch;
     this.switching = true;
     try {
-      const previous = stream.getVideoTracks()[0];
+      const previous = this.camera ?? undefined;
       const target = await this.nextCamera(previous);
       if (!this.isCurrent(epoch) || this.localStream !== stream) return;
       // iPhone and many Android phones cannot open a second camera while the first is live.
@@ -289,13 +332,7 @@ export class CallSession {
       switched = true;
       applyMediaIntent(next, this.intent);
       this.watchTrack(next);
-      if (previous) stream.removeTrack(previous);
-      stream.addTrack(next);
-      this.heldVideo = next;
-      this.localVideo.srcObject = stream;
-      this.markFacing(next);
-      void this.localVideo.play().catch(() => undefined);
-      for (const link of this.links.values()) await link.swapTrack(previous, next, stream);
+      await this.replaceLocalTrack(stream, next);
       if (!this.isCurrent(epoch)) return;
       await this.applyTiers(epoch);
     } catch {
@@ -692,11 +729,30 @@ export class CallSession {
     await this.restoreTracks();
   }
 
+  private async replaceLocalTrack(stream: MediaStream, track: MediaStreamTrack): Promise<void> {
+    if (track.kind === "video") {
+      this.camera = track;
+      this.markFacing(track);
+      if (this.frame) return this.frame.connect(track);
+    }
+    const previous = this.showTrack(stream, track);
+    for (const link of this.links.values()) await link.swapTrack(previous, track, stream);
+  }
+
+  private showTrack(stream: MediaStream, track: MediaStreamTrack): MediaStreamTrack | undefined {
+    const previous = stream.getTracks().find((item) => item.kind === track.kind);
+    if (previous) stream.removeTrack(previous);
+    stream.addTrack(track);
+    this.localVideo.srcObject = stream;
+    void this.localVideo.play().catch(() => undefined);
+    return previous;
+  }
+
   private async restoreTracks(): Promise<void> {
     const epoch = this.epoch;
     const stream = this.localStream;
     if (!this.isCurrent(epoch) || !stream || this.restoring || this.switching) return;
-    const ended = stream.getTracks().filter((track) => track.readyState === "ended");
+    const ended = [...stream.getAudioTracks(), ...(this.camera ? [this.camera] : [])].filter((track) => track.readyState === "ended");
     if (ended.length === 0) return;
     this.restoring = true;
     try {
@@ -712,19 +768,12 @@ export class CallSession {
       for (const track of fresh.getTracks()) {
         applyMediaIntent(track, this.intent);
         this.watchTrack(track);
-        const previous = stream.getTracks().find((item) => item.kind === track.kind);
-        previous?.stop();
-        if (previous) stream.removeTrack(previous);
-        stream.addTrack(track);
-        if (track.kind === "video") this.heldVideo = track;
-        for (const link of this.links.values()) await link.swapTrack(previous, track, stream);
+        await this.replaceLocalTrack(stream, track);
         if (!this.isCurrent(epoch)) {
           track.stop();
           return;
         }
       }
-      this.localVideo.srcObject = stream;
-      void this.localVideo.play().catch(() => undefined);
       await this.applyTiers(epoch);
       if (this.isCurrent(epoch)) this.hooks.onStatus("Камера и микрофон снова работают");
     } catch {
@@ -850,10 +899,15 @@ export class CallSession {
     for (const link of this.links.values()) link.close();
     this.links.clear();
     this.publishPeers();
+    if (this.frame) {
+      this.frame.close();
+      this.frame = null;
+      this.camera?.stop();
+    }
     this.localStream?.getTracks().forEach((track) => track.stop());
     this.localStream = null;
     this.localVideo.srcObject = null;
-    this.heldVideo = null;
+    this.camera = null;
     const lock = this.wakeLock;
     this.wakeLock = null;
     void lock?.release();

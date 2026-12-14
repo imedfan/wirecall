@@ -8,7 +8,6 @@ import {
   CORNER_STORAGE_KEY,
   cornerPosition,
   defaultCorner,
-  isPhone,
   nearestCorner,
   parseCorner,
   safeBox,
@@ -105,7 +104,9 @@ export function renderCall(root: HTMLElement, roomId: string, group = false): vo
   meter.setAttribute("aria-label", "Уровень микрофона");
   const meterBar = el("i");
   meter.append(meterBar);
-  lobby.append(lobbyMic, meter, lobbyCam);
+  const lobbyFrame = el("button", "round");
+  lobbyFrame.type = "button";
+  lobby.append(lobbyMic, meter, lobbyCam, lobbyFrame);
 
   const join = button(group ? "Войти в конференцию" : "Войти в звонок");
   join.classList.add("btn-hero", "join");
@@ -139,12 +140,14 @@ export function renderCall(root: HTMLElement, roomId: string, group = false): vo
   const cam = control("video", "Камера");
   mic.setAttribute("aria-pressed", "false");
   cam.setAttribute("aria-pressed", "false");
-  const flip = control("flip", "Повернуть", "Другая камера");
+  const frameButton = control("landscape", "Горизонтальный кадр");
+  frameButton.hidden = lobbyFrame.hidden = true;
+  const flip = control("flip", "Другая камера");
   flip.hidden = true;
   const more = control("more", "Ещё", "Настройки");
   const end = control("phone", "Завершить");
   end.classList.add("danger");
-  controls.append(mic, cam, flip, more, end);
+  controls.append(mic, cam, frameButton, flip, more, end);
 
   // ---- Sheets ----
   const settings = sheet("Настройки");
@@ -379,6 +382,18 @@ export function renderCall(root: HTMLElement, roomId: string, group = false): vo
   const readSelfRatio = (): void => {
     if (!local.videoWidth || !local.videoHeight) return;
     selfRatio = local.videoWidth / local.videoHeight;
+    if (typeof local.requestVideoFrameCallback === "function" && typeof HTMLCanvasElement.prototype.captureStream === "function") {
+      const label = selfRatio >= 1 ? "Вертикальный кадр" : "Горизонтальный кадр";
+      const svg = iconSvg(selfRatio >= 1 ? "portrait" : "landscape");
+      for (const node of [frameButton, lobbyFrame]) {
+        node.hidden = false;
+        node.setAttribute("aria-label", label);
+      }
+      frameButton.querySelector(".ctl-label")!.textContent = label;
+      frameButton.querySelector(".ctl-icon")!.innerHTML = svg;
+      lobbyFrame.innerHTML = svg;
+      lobbyFrame.title = label;
+    }
     layoutSelf();
   };
   local.addEventListener("resize", readSelfRatio);
@@ -417,9 +432,8 @@ export function renderCall(root: HTMLElement, roomId: string, group = false): vo
     let shown = false;
     for (const { root: frame, video } of tiles.values()) {
       let auto = false;
-      if (video.videoWidth && video.videoHeight && !isPhone(viewportOf(page))) {
-        // A portrait iPhone picture on a wide Mac window is shown whole, not cropped to a strip of forehead.
-        // On a phone the picture always fills its place, with a soft crop at the sides.
+      if (video.videoWidth && video.videoHeight) {
+        // Keep the whole frame when the sender and the tile have opposite orientations.
         auto = (video.videoHeight > video.videoWidth) !== (frame.clientHeight > frame.clientWidth);
       }
       const whole = userFit ?? auto;
@@ -542,6 +556,8 @@ export function renderCall(root: HTMLElement, roomId: string, group = false): vo
       if (reason !== null) join.querySelector(".btn-label")!.textContent = "Войти снова";
     },
     onEnded: (text, canRejoin) => {
+      frameButton.hidden = lobbyFrame.hidden = true;
+      self.classList.remove("framed");
       phase = "ended";
       showStatus(text);
       join.querySelector(".btn-label")!.textContent = "Войти снова";
@@ -593,6 +609,12 @@ export function renderCall(root: HTMLElement, roomId: string, group = false): vo
   };
   for (const node of [mic, lobbyMic]) node.addEventListener("click", toggleMic);
   for (const node of [cam, lobbyCam]) node.addEventListener("click", toggleCam);
+  for (const node of [frameButton, lobbyFrame]) {
+    node.addEventListener("click", async () => {
+      if (!selfRatio) return;
+      if (await session.setLandscape(selfRatio < 1)) self.classList.add("framed");
+    });
+  }
   flip.addEventListener("click", () => void session.switchCamera());
   end.addEventListener("click", () => session.hangup());
   more.addEventListener("click", () => settings.dialog.showModal());

@@ -528,6 +528,7 @@ video.local {
 
 /* The back camera is shown as it is. A mirrored view is only natural for the selfie side. */
 video.local[data-facing="environment"] { transform: none; }
+.self.framed video.local { object-fit: contain; }
 .self.off video.local { opacity: 0.25; }
 
 /* A shade under the status at the top and the buttons at the bottom. */
@@ -1000,9 +1001,21 @@ video.local[data-facing="environment"] { transform: none; }
     gap: 8px;
   }
 
+  .controls:has(.ctl-flip:not([hidden])) {
+    --disc: clamp(44px, calc((100vw - 76px) / 6), 58px);
+    padding-inline: 8px;
+    gap: clamp(2px, calc((100vw - 310px) / 5), 6px);
+  }
+
   .call[data-phase="idle"][data-preview="on"] .self { border-radius: 28px 28px 0 0; }
   /* Room for the «me» window in the other top corner. */
   .quality, .call[data-phase="live"] .status { max-width: calc(100% - 124px); }
+}
+
+@media (max-width: 380px) {
+  .controls { --disc: 46px; gap: 4px; padding-inline: 8px; }
+  .lobby-row { gap: 10px; }
+  .round { width: 52px; height: 52px; padding: 14px; }
 }
 
 /* iPhone held sideways: everything a little smaller, the face stays free. */
