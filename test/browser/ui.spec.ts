@@ -115,6 +115,8 @@ test("camera framing changes the outgoing picture and preview together", async (
   const browser = await launch();
   try {
     const { left, right } = await openLive(browser, phone);
+    const cameraId = () => left.locator("video.local").evaluate((video: HTMLVideoElement) => (video.srcObject as MediaStream).getVideoTracks()[0].id);
+    const original = await cameraId();
     const ratio = (page: Page, selector: string) => page.locator(selector).evaluate((video: HTMLVideoElement) => video.videoWidth / video.videoHeight);
     const check = async (target: number) => {
       await expect.poll(() => ratio(left, "video.local")).toBeCloseTo(target, 1);
@@ -125,15 +127,53 @@ test("camera framing changes the outgoing picture and preview together", async (
     await expect(right.locator("video.remote")).toHaveClass(/contain/u);
     await left.getByRole("button", { name: "Горизонтальный кадр" }).tap();
     await check(16 / 9);
+    // The fake camera has a native 720p landscape mode. No canvas should remain in the path.
+    expect(await cameraId()).toBe(original);
     await expect(right.locator("video.remote")).not.toHaveClass(/contain/u);
     await left.getByRole("button", { name: "Камера", exact: true }).tap();
     await left.getByRole("button", { name: "Вертикальный кадр" }).tap();
+    await expect.poll(cameraId).not.toBe(original);
     const outgoing = await left.locator("video.local").evaluateHandle((video: HTMLVideoElement) => (video.srcObject as MediaStream).getVideoTracks()[0]);
     expect(await outgoing.evaluate((track) => track.enabled)).toBe(false);
     await left.getByRole("button", { name: "Камера выключена" }).tap();
     await check(9 / 16);
     await left.getByRole("button", { name: "Завершить" }).tap();
     expect(await outgoing.evaluate((track) => track.readyState)).toBe("ended");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a portrait-only camera keeps both edges of the picture in landscape mode", async () => {
+  const browser = await launch();
+  try {
+    const page = await browser.newPage({ ...phone, permissions: ["camera", "microphone"] });
+    const path = await createRoom(page);
+    await page.addInitScript(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 720;
+        canvas.height = 1280;
+        const ctx = canvas.getContext("2d")!;
+        const stream = canvas.captureStream(15);
+        stream.getVideoTracks()[0].applyConstraints = async () => { throw new DOMException("Portrait only", "OverconstrainedError"); };
+        window.setInterval(() => {
+          ctx.fillStyle = "red";
+          ctx.fillRect(0, 0, 720, 128);
+          ctx.fillStyle = "blue";
+          ctx.fillRect(0, 1152, 720, 128);
+        }, 66);
+        return stream;
+      };
+    });
+    await page.goto(path);
+    await page.getByRole("button", { name: "Горизонтальный кадр" }).tap();
+    await expect.poll(() => page.locator("video.local").evaluate((video: HTMLVideoElement) => {
+      if (video.videoWidth !== 1280 || video.videoHeight !== 720) return false;
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.drawImage(video, 0, 0, 160, 90);
+      return ctx.getImageData(80, 4, 1, 1).data[0] > 200 && ctx.getImageData(80, 85, 1, 1).data[2] > 200;
+    })).toBe(true);
   } finally {
     await browser.close();
   }
