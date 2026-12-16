@@ -107,9 +107,24 @@ test("the lobby shows the camera when it is already allowed, with one main butto
   await expect(page.locator(".status")).toHaveText("Ждём второго человека");
   const after = await page.evaluate(() => ((document.querySelector("video.local") as HTMLVideoElement).srcObject as MediaStream).id);
   expect(after).toBe(before.id);
-  // While waiting there are two things to do: send the link or leave.
+  await expect(page.getByRole("link", { name: "На главную" })).toHaveAttribute("href", "/");
   await expect(page.getByRole("button", { name: /ссылку/u })).toBeVisible();
-  await expect(page.locator(".controls .ctl:visible")).toHaveCount(1);
+  const panel = page.getByRole("toolbar");
+  await expect(panel.getByRole("button", { name: "Настройки" })).toBeVisible();
+  const mic = panel.getByRole("button", { name: /Микрофон/u });
+  await expect(mic).toHaveAttribute("aria-pressed", "true");
+  await mic.tap();
+  await expect(mic).toHaveAttribute("aria-pressed", "false");
+  await mic.tap();
+  await panel.getByRole("button", { name: "Камера", exact: true }).tap();
+  const tracks = () => page.locator("video.local").evaluate((node) =>
+    ((node as HTMLVideoElement).srcObject as MediaStream).getTracks().map(track => track.enabled));
+  expect(await tracks()).toEqual([false, false]);
+  const peer = await browser.newPage();
+  await peer.goto(page.url());
+  await join(peer);
+  await expect(ui(page)).toHaveAttribute("data-phase", "live", { timeout: 25_000 });
+  expect(await tracks()).toEqual([false, false]);
   await expect(page.getByRole("button", { name: "Завершить" })).toBeVisible();
   await browser.close();
 });
@@ -478,7 +493,7 @@ test("the own picture can be dragged, snaps to a corner clear of the panel, and 
   await browser.close();
 });
 
-test("the screens after a call are one heading, one phrase and one button", async () => {
+test("leaving a call and a full room both offer a way home", async () => {
   const browser = await launch();
   const { left, right, path } = await openLive(browser);
   const third = await (await browser.newContext()).newPage();
@@ -499,10 +514,46 @@ test("the screens after a call are one heading, one phrase and one button", asyn
   // The one who stays sees a short line, not a paragraph.
   await expect(right.locator(".status")).toHaveText("Собеседник вышел. Ждём возвращения.");
 
+  for (const page of [left, third, right]) {
+    await page.getByRole("link", { name: "На главную" }).click();
+    await expect(page.getByRole("heading", { name: "Звонок по ссылке" })).toBeVisible();
+  }
+
   const lost = await (await browser.newContext()).newPage();
   await lost.goto("/r/not-a-room");
   await expect(lost.getByRole("heading", { level: 1 })).toHaveText("Комната не найдена");
   await expect(lost.locator(".screen .btn-primary")).toHaveCount(1);
   await expect(lost.locator(".screen .aurora")).toBeVisible();
+  await browser.close();
+});
+
+test("an expired link leads home without offering to rejoin", async () => {
+  const browser = await launch();
+  const page = await browser.newPage(phone);
+  await page.routeWebSocket("**/socket", socket => {
+    socket.onMessage(() => void socket.close({ code: 4004, reason: "expired" }));
+  });
+  await page.goto("/r/aaaaaaaaaaaaaaaaaaaaaa");
+  await expect(page.getByRole("link", { name: "На главную" })).toBeVisible();
+  await join(page);
+  await expect(page.locator(".status")).toHaveText("Ссылка устарела");
+  await expect(page.getByRole("button", { name: "Войти снова" })).toBeHidden();
+  await page.getByRole("link", { name: "На главную" }).tap();
+  await expect(page.getByRole("button", { name: "Создать ссылку", exact: true })).toBeVisible();
+  await browser.close();
+});
+
+test("the link card and a missing room both let you return home", async () => {
+  const browser = await launch();
+  const page = await browser.newPage(phone);
+  await createRoom(page);
+  const home = page.getByRole("link", { name: "На главную" });
+  await home.tap();
+  await expect(page.getByRole("button", { name: "Создать ссылку", exact: true })).toBeVisible();
+  await page.goto("/r/aaaaaaaaaaaaaaaaaaaaaa");
+  await join(page);
+  await expect(ui(page)).toHaveAttribute("data-phase", "trouble");
+  await home.tap();
+  await expect(page.getByRole("heading", { name: "Звонок по ссылке" })).toBeVisible();
   await browser.close();
 });

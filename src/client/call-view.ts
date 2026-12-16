@@ -110,9 +110,8 @@ export function renderCall(root: HTMLElement, roomId: string, group = false): vo
 
   const join = button(group ? "Войти в конференцию" : "Войти в звонок");
   join.classList.add("btn-hero", "join");
-  const fresh = linkButton("Создать новую ссылку", "/");
-  fresh.classList.add("btn-hero", "fresh");
-  fresh.hidden = true;
+  const home = linkButton("На главную", "/", "glass");
+  home.classList.add("call-home");
   const audio = button("Включить звук");
   audio.classList.add("btn-hero", "unmute");
   audio.hidden = true;
@@ -124,7 +123,7 @@ export function renderCall(root: HTMLElement, roomId: string, group = false): vo
   share.classList.add("share");
   const hint = el("p", "hint lobby-hint", "Не сворачивайте браузер во время звонка");
   hint.hidden = !isIPhone();
-  center.append(quality, pulse, status, statusNote, issue, lobby, join, fresh, audio, retry, share, hint);
+  center.append(quality, pulse, status, statusNote, issue, lobby, join, home, audio, retry, share, hint);
 
   // In the lobby sharing is a small icon in the corner. It does not compete with the main button.
   const shareCorner = el("button", "round share-corner");
@@ -338,7 +337,7 @@ export function renderCall(root: HTMLElement, roomId: string, group = false): vo
       return;
     }
     // Panels only count while they are on screen. When they hide, the window slides back to the edge.
-    const obstacles = uiShown ? [controls, quality, status].map(boxOf).filter((box): box is Box => box !== null) : [];
+    const obstacles = uiShown ? [controls, quality, status, home].map(boxOf).filter((box): box is Box => box !== null) : [];
     const at = cornerPosition(corner, area, size, obstacles, SELF_GAP);
     if (!pip) {
       // First appearance: land in the corner at once instead of flying in from the top left.
@@ -562,7 +561,9 @@ export function renderCall(root: HTMLElement, roomId: string, group = false): vo
       showStatus(text);
       join.querySelector(".btn-label")!.textContent = "Войти снова";
       join.hidden = !canRejoin;
-      fresh.hidden = canRejoin;
+      home.classList.toggle("btn-glass", canRejoin);
+      home.classList.toggle("btn-primary", !canRejoin);
+      home.classList.toggle("btn-hero", !canRejoin);
       audio.hidden = true;
       for (const dialog of [settings.dialog, diagnostics.dialog]) if (dialog.open) dialog.close();
     },
