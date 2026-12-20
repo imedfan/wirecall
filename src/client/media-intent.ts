@@ -73,6 +73,11 @@ export const AUDIO_MAX_BITRATE = 40_000;
 /** The size each camera track delivered before anything was asked of it. The way back up from the lowest tier. */
 const nativeSizes = new WeakMap<object, { width?: number; height?: number }>();
 
+/** Changing capture mode invalidates the size remembered by the quality ladder. */
+export function resetCaptureSize(track: VideoTrackControl): void {
+  nativeSizes.delete(track);
+}
+
 /**
  * Puts a tier's limits on outgoing video: bitrate first, then frame rate, and frame size only on the
  * lowest tier. It only ever makes the video cheaper. It never deactivates the encoding, detaches the
