@@ -10,6 +10,8 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = ""
 export const ICONS = {
   mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 11v1a7 7 0 0 1-14 0v-1"/><path d="M12 19v3"/>',
   video: '<path d="M22 8l-6 4 6 4V8z"/><rect x="2" y="6" width="14" height="12" rx="2.5"/>',
+  landscape: '<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M10 12H6m2-2-2 2 2 2m6-2h4m-2-2 2 2-2 2"/>',
+  portrait: '<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M12 10V6m-2 2 2-2 2 2m-2 6v4m-2-2 2 2 2-2"/>',
   flip: '<path d="M21 4v6h-6"/><path d="M3 20v-6h6"/><path d="M4.5 9a8 8 0 0 1 13.2-3L21 10M3 14l3.3 4a8 8 0 0 0 13.2-3"/>',
   phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/>',
   more: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',

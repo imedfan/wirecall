@@ -95,6 +95,9 @@ test("the lobby shows the camera when it is already allowed, with one main butto
     return { id: stream.id, mic: stream.getAudioTracks()[0]?.enabled };
   });
   expect(before.mic).toBe(false);
+  await page.getByRole("button", { name: "Вертикальный кадр" }).tap();
+  await expect(page.getByRole("button", { name: "Горизонтальный кадр" })).toBeVisible();
+  await expect(page.locator("video.local")).toHaveCSS("object-fit", "contain");
   // Joining keeps the stream of the preview: the camera is not opened a second time.
   await join(page);
   await expect(ui(page)).toHaveAttribute("data-phase", "waiting");
@@ -106,6 +109,34 @@ test("the lobby shows the camera when it is already allowed, with one main butto
   await expect(page.locator(".controls .ctl:visible")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Завершить" })).toBeVisible();
   await browser.close();
+});
+
+test("camera framing changes the outgoing picture and preview together", async () => {
+  const browser = await launch();
+  try {
+    const { left, right } = await openLive(browser, phone);
+    const ratio = (page: Page, selector: string) => page.locator(selector).evaluate((video: HTMLVideoElement) => video.videoWidth / video.videoHeight);
+    const check = async (target: number) => {
+      await expect.poll(() => ratio(left, "video.local")).toBeCloseTo(target, 1);
+      await expect.poll(() => ratio(right, "video.remote")).toBeCloseTo(target, 1);
+    };
+    await left.getByRole("button", { name: "Вертикальный кадр" }).tap();
+    await check(9 / 16);
+    await expect(right.locator("video.remote")).toHaveClass(/contain/u);
+    await left.getByRole("button", { name: "Горизонтальный кадр" }).tap();
+    await check(16 / 9);
+    await expect(right.locator("video.remote")).not.toHaveClass(/contain/u);
+    await left.getByRole("button", { name: "Камера", exact: true }).tap();
+    await left.getByRole("button", { name: "Вертикальный кадр" }).tap();
+    const outgoing = await left.locator("video.local").evaluateHandle((video: HTMLVideoElement) => (video.srcObject as MediaStream).getVideoTracks()[0]);
+    expect(await outgoing.evaluate((track) => track.enabled)).toBe(false);
+    await left.getByRole("button", { name: "Камера выключена" }).tap();
+    await check(9 / 16);
+    await left.getByRole("button", { name: "Завершить" }).tap();
+    expect(await outgoing.evaluate((track) => track.readyState)).toBe("ended");
+  } finally {
+    await browser.close();
+  }
 });
 
 test("a tap on the picture hides the controls and brings them back, and they hide by themselves after four seconds", async () => {
@@ -147,11 +178,11 @@ test("a tap on the picture hides the controls and brings them back, and they hid
   await expect(ui(left)).toHaveAttribute("data-ui", "shown");
   // «Показывать целиком» lives here now. A tap on the picture no longer changes the fit.
   const whole = left.getByRole("switch", { name: "Показывать целиком" });
-  await expect(whole).toHaveAttribute("aria-checked", "false");
-  await expect(left.locator("video.remote")).not.toHaveClass(/contain/u);
-  await whole.tap();
   await expect(whole).toHaveAttribute("aria-checked", "true");
   await expect(left.locator("video.remote")).toHaveClass(/contain/u);
+  await whole.tap();
+  await expect(whole).toHaveAttribute("aria-checked", "false");
+  await expect(left.locator("video.remote")).not.toHaveClass(/contain/u);
   // The diagnostics sit behind the settings: a short list on top, the rest folded under «Ещё».
   await left.getByRole("button", { name: "Диагностика" }).tap();
   const sheet = left.getByRole("dialog");
@@ -204,12 +235,14 @@ test("the controls are reachable from the keyboard and stay while a button has f
   await left.keyboard.press("Tab");
   expect(await focused()).toBe("Камера");
   await left.keyboard.press("Tab");
+  expect(await focused()).toBe("Вертикальный кадр");
+  await left.keyboard.press("Tab");
   expect(await focused()).toBe("Настройки");
   await left.keyboard.press("Tab");
   expect(await focused()).toBe("Завершить");
   // Every button of the panel has a name.
   const names = await left.locator(".controls button:visible").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
-  expect(names).toEqual(["Микрофон выключен", "Камера", "Настройки", "Завершить"]);
+  expect(names).toEqual(["Микрофон выключен", "Камера", "Вертикальный кадр", "Настройки", "Завершить"]);
   await expect(left.getByRole("toolbar", { name: "Управление звонком" })).toBeVisible();
   // M and V still work from the keyboard.
   await left.keyboard.press("m");
