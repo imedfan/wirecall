@@ -98,15 +98,33 @@ test("the lobby shows the camera when it is already allowed, with one main butto
   await page.getByRole("button", { name: "Вертикальный кадр" }).tap();
   await expect(page.getByRole("button", { name: "Горизонтальный кадр" })).toBeVisible();
   await expect(page.locator("video.local")).toHaveCSS("object-fit", "contain");
+  await page.getByRole("button", { name: "Горизонтальный кадр" }).tap();
+  await expect(page.getByRole("button", { name: "Вертикальный кадр" })).toBeVisible();
+  await expect(page.locator("video.local")).toHaveCSS("object-fit", "cover");
   // Joining keeps the stream of the preview: the camera is not opened a second time.
   await join(page);
   await expect(ui(page)).toHaveAttribute("data-phase", "waiting");
   await expect(page.locator(".status")).toHaveText("Ждём второго человека");
   const after = await page.evaluate(() => ((document.querySelector("video.local") as HTMLVideoElement).srcObject as MediaStream).id);
   expect(after).toBe(before.id);
-  // While waiting there are two things to do: send the link or leave.
+  await expect(page.getByRole("link", { name: "На главную" })).toHaveAttribute("href", "/");
   await expect(page.getByRole("button", { name: /ссылку/u })).toBeVisible();
-  await expect(page.locator(".controls .ctl:visible")).toHaveCount(1);
+  const panel = page.getByRole("toolbar");
+  await expect(panel.getByRole("button", { name: "Настройки" })).toBeVisible();
+  const mic = panel.getByRole("button", { name: /Микрофон/u });
+  await expect(mic).toHaveAttribute("aria-pressed", "true");
+  await mic.tap();
+  await expect(mic).toHaveAttribute("aria-pressed", "false");
+  await mic.tap();
+  await panel.getByRole("button", { name: "Камера", exact: true }).tap();
+  const tracks = () => page.locator("video.local").evaluate((node) =>
+    ((node as HTMLVideoElement).srcObject as MediaStream).getTracks().map(track => track.enabled));
+  expect(await tracks()).toEqual([false, false]);
+  const peer = await browser.newPage();
+  await peer.goto(page.url());
+  await join(peer);
+  await expect(ui(page)).toHaveAttribute("data-phase", "live", { timeout: 25_000 });
+  expect(await tracks()).toEqual([false, false]);
   await expect(page.getByRole("button", { name: "Завершить" })).toBeVisible();
   await browser.close();
 });
@@ -115,6 +133,8 @@ test("camera framing changes the outgoing picture and preview together", async (
   const browser = await launch();
   try {
     const { left, right } = await openLive(browser, phone);
+    const cameraId = () => left.locator("video.local").evaluate((video: HTMLVideoElement) => (video.srcObject as MediaStream).getVideoTracks()[0].id);
+    const original = await cameraId();
     const ratio = (page: Page, selector: string) => page.locator(selector).evaluate((video: HTMLVideoElement) => video.videoWidth / video.videoHeight);
     const check = async (target: number) => {
       await expect.poll(() => ratio(left, "video.local")).toBeCloseTo(target, 1);
@@ -125,15 +145,74 @@ test("camera framing changes the outgoing picture and preview together", async (
     await expect(right.locator("video.remote")).toHaveClass(/contain/u);
     await left.getByRole("button", { name: "Горизонтальный кадр" }).tap();
     await check(16 / 9);
+    // The fake camera has a native 720p landscape mode. No canvas should remain in the path.
+    expect(await cameraId()).toBe(original);
     await expect(right.locator("video.remote")).not.toHaveClass(/contain/u);
     await left.getByRole("button", { name: "Камера", exact: true }).tap();
     await left.getByRole("button", { name: "Вертикальный кадр" }).tap();
+    await expect.poll(cameraId).not.toBe(original);
     const outgoing = await left.locator("video.local").evaluateHandle((video: HTMLVideoElement) => (video.srcObject as MediaStream).getVideoTracks()[0]);
     expect(await outgoing.evaluate((track) => track.enabled)).toBe(false);
     await left.getByRole("button", { name: "Камера выключена" }).tap();
     await check(9 / 16);
     await left.getByRole("button", { name: "Завершить" }).tap();
     expect(await outgoing.evaluate((track) => track.readyState)).toBe("ended");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("upright phone fills landscape and returns to the original portrait twice", async () => {
+  const browser = await launch();
+  try {
+    const uprightCamera = () => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 720;
+        canvas.height = 1280;
+        const ctx = canvas.getContext("2d")!;
+        const stream = canvas.captureStream(15);
+        const camera = stream.getVideoTracks()[0];
+        // The sensor reports landscape dimensions while the actual video is upright.
+        camera.getSettings = () => ({ width: 1280, height: 720 });
+        let zoomed = false;
+        camera.applyConstraints = async (constraints) => {
+          zoomed = (constraints?.aspectRatio as ConstrainDoubleRange | undefined)?.ideal === 9 / 16;
+        };
+        window.setInterval(() => {
+          ctx.fillStyle = "lime";
+          ctx.fillRect(0, 0, 720, 1280);
+          if (zoomed) return;
+          ctx.fillStyle = "red";
+          ctx.fillRect(0, 0, 720, 128);
+          ctx.fillStyle = "blue";
+          ctx.fillRect(0, 1152, 720, 128);
+        }, 66);
+        return stream;
+      };
+    };
+    const { left, right } = await openLive(browser, phone, async (page) => {
+      await page.addInitScript(uprightCamera);
+    });
+    const check = async (wide: boolean) => {
+      for (const video of [left.locator("video.local"), right.locator("video.remote")]) {
+        await expect.poll(() => video.evaluate((node: HTMLVideoElement, landscape) => {
+          if (Math.abs(node.videoWidth / node.videoHeight - (landscape ? 16 / 9 : 9 / 16)) > 0.01 || !node.videoHeight) return false;
+          const ctx = document.createElement("canvas").getContext("2d")!;
+          ctx.drawImage(node, 0, 0, 160, 90);
+          const pixel = (x: number, y: number) => ctx.getImageData(x, y, 1, 1).data;
+          if (landscape) return pixel(4, 45)[1] > 180 && pixel(155, 45)[1] > 180;
+          return pixel(80, 4)[0] > 180 && pixel(80, 85)[2] > 180;
+        }, wide)).toBe(true);
+      }
+    };
+    await check(false);
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await left.getByRole("button", { name: "Горизонтальный кадр" }).tap();
+      await check(true);
+      await left.getByRole("button", { name: "Вертикальный кадр" }).tap();
+      await check(false);
+    }
   } finally {
     await browser.close();
   }
@@ -414,7 +493,7 @@ test("the own picture can be dragged, snaps to a corner clear of the panel, and 
   await browser.close();
 });
 
-test("the screens after a call are one heading, one phrase and one button", async () => {
+test("leaving a call and a full room both offer a way home", async () => {
   const browser = await launch();
   const { left, right, path } = await openLive(browser);
   const third = await (await browser.newContext()).newPage();
@@ -435,10 +514,46 @@ test("the screens after a call are one heading, one phrase and one button", asyn
   // The one who stays sees a short line, not a paragraph.
   await expect(right.locator(".status")).toHaveText("Собеседник вышел. Ждём возвращения.");
 
+  for (const page of [left, third, right]) {
+    await page.getByRole("link", { name: "На главную" }).click();
+    await expect(page.getByRole("heading", { name: "Звонок по ссылке" })).toBeVisible();
+  }
+
   const lost = await (await browser.newContext()).newPage();
   await lost.goto("/r/not-a-room");
   await expect(lost.getByRole("heading", { level: 1 })).toHaveText("Комната не найдена");
   await expect(lost.locator(".screen .btn-primary")).toHaveCount(1);
   await expect(lost.locator(".screen .aurora")).toBeVisible();
+  await browser.close();
+});
+
+test("an expired link leads home without offering to rejoin", async () => {
+  const browser = await launch();
+  const page = await browser.newPage(phone);
+  await page.routeWebSocket("**/socket", socket => {
+    socket.onMessage(() => void socket.close({ code: 4004, reason: "expired" }));
+  });
+  await page.goto("/r/aaaaaaaaaaaaaaaaaaaaaa");
+  await expect(page.getByRole("link", { name: "На главную" })).toBeVisible();
+  await join(page);
+  await expect(page.locator(".status")).toHaveText("Ссылка устарела");
+  await expect(page.getByRole("button", { name: "Войти снова" })).toBeHidden();
+  await page.getByRole("link", { name: "На главную" }).tap();
+  await expect(page.getByRole("button", { name: "Создать ссылку", exact: true })).toBeVisible();
+  await browser.close();
+});
+
+test("the link card and a missing room both let you return home", async () => {
+  const browser = await launch();
+  const page = await browser.newPage(phone);
+  await createRoom(page);
+  const home = page.getByRole("link", { name: "На главную" });
+  await home.tap();
+  await expect(page.getByRole("button", { name: "Создать ссылку", exact: true })).toBeVisible();
+  await page.goto("/r/aaaaaaaaaaaaaaaaaaaaaa");
+  await join(page);
+  await expect(ui(page)).toHaveAttribute("data-phase", "trouble");
+  await home.tap();
+  await expect(page.getByRole("heading", { name: "Звонок по ссылке" })).toBeVisible();
   await browser.close();
 });

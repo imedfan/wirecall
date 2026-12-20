@@ -9,7 +9,7 @@ import { GROUP_CAPACITY, PAIR_CAPACITY } from "../shared/room-state";
 import type { StatSummary } from "../shared/stats";
 import { audioConstraints, type FacingMode, openCallMedia, videoConstraints } from "./open-media";
 import { applyMediaIntent, freshMediaIntent, toggleMediaIntent, type MediaIntent } from "./media-intent";
-import { CameraFrame } from "./camera-frame";
+import { CameraFrame, requestNativeFrame } from "./camera-frame";
 import { PeerLink, type LinkHost, type LinkPhase, type TurnMode } from "./peer-link";
 
 export type CallPhase = "idle" | "starting" | "waiting" | "connecting" | "live" | "trouble" | "ended";
@@ -95,6 +95,7 @@ export class CallSession {
   private intent: MediaIntent = freshMediaIntent();
   private camera: MediaStreamTrack | null = null;
   private frame: CameraFrame | null = null;
+  private landscape: boolean | null = null;
   private savedIce: IceServer[] = [];
   private listening = false;
   private previewJob: Promise<boolean> | null = null;
@@ -268,40 +269,49 @@ export class CallSession {
     const stream = this.localStream;
     const camera = this.camera;
     if (!stream || !camera || this.switching || this.restoring) return false;
-    if (this.frame) {
-      this.frame.resize(landscape);
-      return true;
-    }
-
-    // Keep direct camera capture until the first format change. Later changes resize
-    // the same canvas, so every peer can keep its sender and quality settings.
     this.switching = true;
-    let frame: CameraFrame | undefined;
     try {
-      frame = new CameraFrame(landscape);
-      await frame.connect(camera);
+      await this.configureFrame(stream, camera, landscape);
       if (stream !== this.localStream) return false;
-      const output = frame.track;
-      applyMediaIntent(output, this.intent);
-      this.frame = frame;
-      this.showTrack(stream, output);
-      const swaps = await Promise.allSettled([...this.links.values()].map((link) => link.swapTrack(camera, output, stream)));
-      if (stream !== this.localStream) return false;
-      if (swaps.some((swap) => swap.status === "rejected")) {
-        // Never show a crop while one participant still receives the full picture.
-        this.frame = null;
-        this.showTrack(stream, camera);
-        await Promise.allSettled([...this.links.values()].map((link) => link.swapTrack(output, camera, stream)));
-        throw new Error("Camera track replacement failed");
-      }
+      this.landscape = landscape;
       await this.applyTiers(this.epoch);
       return stream === this.localStream;
     } catch {
       if (stream === this.localStream) this.hooks.onStatus("Не удалось изменить формат кадра");
       return false;
     } finally {
-      if (frame !== this.frame) frame?.close();
       this.switching = false;
+    }
+  }
+
+  private async configureFrame(stream: MediaStream, camera: MediaStreamTrack, landscape: boolean): Promise<void> {
+    const previous = stream.getVideoTracks()[0];
+    const native = await requestNativeFrame(camera, landscape, previous === camera ? this.localVideo : undefined);
+    if (stream !== this.localStream) return;
+    const oldFrame = this.frame;
+    let next: CameraFrame | null = null;
+    try {
+      if (!native) {
+        next = new CameraFrame(landscape);
+        await next.connect(camera);
+        if (stream !== this.localStream) return;
+      }
+      const output = next?.track ?? camera;
+      if (output === previous) return;
+      applyMediaIntent(output, this.intent);
+      this.frame = next;
+      this.showTrack(stream, output);
+      const swaps = await Promise.allSettled([...this.links.values()].map((link) => link.swapTrack(previous, output, stream)));
+      if (stream !== this.localStream) return;
+      if (swaps.some((swap) => swap.status === "rejected")) {
+        this.frame = oldFrame;
+        this.showTrack(stream, previous);
+        await Promise.allSettled([...this.links.values()].map((link) => link.swapTrack(output, previous, stream)));
+        throw new Error("Camera track replacement failed");
+      }
+    } finally {
+      if (next !== this.frame) next?.close();
+      if (oldFrame !== this.frame) oldFrame?.close();
     }
   }
 
@@ -733,7 +743,7 @@ export class CallSession {
     if (track.kind === "video") {
       this.camera = track;
       this.markFacing(track);
-      if (this.frame) return this.frame.connect(track);
+      if (this.landscape !== null) return this.configureFrame(stream, track, this.landscape);
     }
     const previous = this.showTrack(stream, track);
     for (const link of this.links.values()) await link.swapTrack(previous, track, stream);
@@ -908,6 +918,7 @@ export class CallSession {
     this.localStream = null;
     this.localVideo.srcObject = null;
     this.camera = null;
+    this.landscape = null;
     const lock = this.wakeLock;
     this.wakeLock = null;
     void lock?.release();
