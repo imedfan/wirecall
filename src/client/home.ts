@@ -109,7 +109,7 @@ function linkCard(room: CreatedRoom): HTMLElement {
   open.classList.add("open-call");
   const send = button(canShare() ? "Отправить ссылку" : "Скопировать", "glass", canShare() ? "share" : undefined);
   send.addEventListener("click", () => void shareLink(url, flashLabel(send)));
-  card.append(short, until, open, send);
+  card.append(short, until, open, send, linkButton("На главную", "/", "quiet"));
   return card;
 }
 

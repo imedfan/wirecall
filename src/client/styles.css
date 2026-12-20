@@ -667,7 +667,7 @@ video.local[data-facing="environment"] { transform: none; }
 .call:not([data-phase="idle"]) .hint,
 .call:not([data-phase="idle"]) .share-corner,
 .call:not([data-phase="idle"]):not([data-phase="ended"]) .join,
-.call:not([data-phase="ended"]) .fresh,
+.call[data-phase="live"] .call-home,
 .call:not([data-phase="waiting"]) .share,
 .call:not([data-phase="idle"]) .lobby-row,
 .call[data-preview="off"] .lobby-row { display: none; }
@@ -683,8 +683,7 @@ video.local[data-facing="environment"] { transform: none; }
 
 .call[data-phase="idle"][data-preview="on"] .status {
   position: absolute;
-  top: calc(18px + var(--safe-top));
-  left: calc(20px + var(--safe-left));
+  top: calc(76px + var(--safe-top));
   max-width: none;
   font-size: 17px;
   font-weight: 500;
@@ -719,6 +718,16 @@ video.local[data-facing="environment"] { transform: none; }
 /* Switched off: a white disc with a struck-through icon, as on iPhone. */
 .round[aria-pressed="true"], .ctl[aria-pressed="true"] .ctl-icon { background: #fff; color: #10181c; }
 .round[aria-pressed="true"] .slash, .ctl[aria-pressed="true"] .slash { display: inline; }
+
+.call:not([data-phase="ended"]) .call-home {
+  position: absolute;
+  z-index: 4;
+  top: calc(12px + var(--safe-top));
+  left: calc(14px + var(--safe-left));
+  min-height: 48px;
+  padding: 0 18px;
+  font-size: 16px;
+}
 
 .share-corner {
   position: absolute;
@@ -851,9 +860,7 @@ video.local[data-facing="environment"] { transform: none; }
 .call[data-phase="idle"] .controls,
 .call[data-phase="ended"] .controls { display: none; }
 
-/* While waiting there is one thing to do here: leave. */
 .call[data-phase="starting"] .controls,
-.call[data-phase="waiting"] .controls,
 .call[data-phase="connecting"] .controls {
   border-color: transparent;
   background: none;
@@ -863,7 +870,6 @@ video.local[data-facing="environment"] { transform: none; }
 }
 
 .call[data-phase="starting"] .ctl:not(.danger),
-.call[data-phase="waiting"] .ctl:not(.danger),
 .call[data-phase="connecting"] .ctl:not(.danger) { display: none; }
 
 .ctl { position: relative; display: block; border-radius: 50%; color: var(--text); }
