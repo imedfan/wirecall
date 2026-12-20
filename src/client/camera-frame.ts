@@ -2,40 +2,92 @@ import { resetCaptureSize } from "./media-intent";
 
 type CameraConstraints = MediaTrackConstraints & { resizeMode?: ConstrainDOMString; zoom?: ConstrainDouble };
 
-/** Prefer the camera's own capture mode. Some browsers accept constraints and keep delivering portrait video. */
-export async function requestNativeFrame(camera: MediaStreamTrack, landscape: boolean): Promise<boolean> {
+interface OriginalFrame {
+  landscape: boolean;
+  constraints: CameraConstraints;
+  changed: boolean;
+}
+
+const originals = new WeakMap<MediaStreamTrack, OriginalFrame>();
+
+async function applyCapture(camera: MediaStreamTrack, constraints: CameraConstraints): Promise<void> {
+  try {
+    await camera.applyConstraints(constraints);
+  } catch (error) {
+    if (!constraints.zoom) throw error;
+    const withoutZoom = { ...constraints };
+    delete withoutZoom.zoom;
+    await camera.applyConstraints(withoutZoom);
+  }
+  resetCaptureSize(camera);
+}
+
+/** Return true when the camera track itself should be sent, false when it needs framing. */
+export async function requestNativeFrame(
+  camera: MediaStreamTrack,
+  landscape: boolean,
+  preview?: Pick<HTMLVideoElement, "videoWidth" | "videoHeight">,
+): Promise<boolean> {
+  const settings = camera.getSettings();
+  const width = preview?.videoWidth || settings.width;
+  const height = preview?.videoHeight || settings.height;
+  const original = originals.get(camera);
+  if (original?.landscape === landscape) {
+    // The constraints that produced the first picture may name the sensor dimensions
+    // in the opposite order to the upright video. Asking for 720x1280 can crop it again.
+    if (original.changed) await applyCapture(camera, original.constraints);
+    originals.delete(camera);
+    return true;
+  }
+  if (!original && width && height && (width >= height) === landscape) return true;
+
+  const constraints: CameraConstraints = { ...camera.getConstraints() };
+  if (settings.zoom !== undefined) constraints.zoom = { ideal: settings.zoom };
+  const saved = original ?? { landscape: !landscape, constraints, changed: false };
+  originals.set(camera, saved);
+
   const ratio = landscape ? 16 / 9 : 9 / 16;
-  const constraints: CameraConstraints = {
+  const target: CameraConstraints = {
     width: { ideal: landscape ? 1280 : 720, max: 1920 },
     height: { ideal: landscape ? 720 : 1280, max: 1920 },
     aspectRatio: { ideal: ratio },
     resizeMode: { exact: "none" },
     frameRate: { ideal: 30, max: 30 },
   };
+  const capabilities = camera.getCapabilities?.() as (MediaTrackCapabilities & { zoom?: DoubleRange }) | undefined;
+  const min = capabilities?.zoom?.min;
+  if (landscape && min !== undefined) target.zoom = { ideal: min };
+
   try {
-    const capabilities = camera.getCapabilities?.() as (MediaTrackCapabilities & { zoom?: DoubleRange }) | undefined;
-    const min = capabilities?.zoom?.min;
-    if (landscape && min !== undefined) constraints.zoom = { ideal: min };
-    try {
-      await camera.applyConstraints(constraints);
-    } catch (error) {
-      // Zoom control can require additional permission. Still request a native mode without it.
-      if (!constraints.zoom) throw error;
-      delete constraints.zoom;
-      await camera.applyConstraints(constraints);
-    }
-    resetCaptureSize(camera);
+    await applyCapture(camera, target);
+    saved.changed = true;
+    const result = camera.getSettings();
+    // The sensor can report landscape dimensions even while the decoded picture is upright.
+    const decodedRatio = preview?.videoWidth && preview.videoHeight ? preview.videoWidth / preview.videoHeight : undefined;
+    if (result.width && result.height && Math.abs(result.width / result.height - ratio) < 0.005 &&
+        (decodedRatio === undefined || Math.abs(decodedRatio - ratio) < 0.005)) return true;
   } catch {
-    // An unsupported mode leaves the existing camera available for software framing.
+    // A fixed-orientation camera may reject the requested ratio.
   }
-  const { width, height } = camera.getSettings();
-  return !!width && !!height && Math.abs(width / height - ratio) < 0.005;
+  if (landscape) {
+    // A 4:3 capture mode can expose more of the sensor horizontally on an upright phone.
+    try {
+      await applyCapture(camera, {
+        ...target,
+        width: { ideal: 1440, max: 1920 },
+        height: { ideal: 1080, max: 1920 },
+        aspectRatio: { ideal: 4 / 3 },
+      });
+      saved.changed = true;
+    } catch {
+      // Keep the available capture and use its full width.
+    }
+  }
+  return false;
 }
 
 export function frameRect(w: number, h: number, width: number, height: number) {
-  // A portrait sensor cannot reveal more at the sides. Keep the whole picture instead
-  // of enlarging a narrow strip through the middle of the face.
-  const scale = width > height && h > w ? Math.min(width / w, height / h) : Math.max(width / w, height / h);
+  const scale = Math.max(width / w, height / h);
   return { x: (width - w * scale) / 2, y: (height - h * scale) / 2, width: w * scale, height: h * scale };
 }
 
@@ -67,7 +119,6 @@ export class CameraFrame {
     const { width, height } = this.canvas;
     if (w && h) {
       const rect = frameRect(w, h, width, height);
-      if (rect.x > 0) this.context.clearRect(0, 0, width, height);
       this.context.drawImage(this.source, rect.x, rect.y, rect.width, rect.height);
     }
     this.callback = this.source.requestVideoFrameCallback(this.draw);

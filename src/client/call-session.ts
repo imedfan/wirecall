@@ -285,9 +285,9 @@ export class CallSession {
   }
 
   private async configureFrame(stream: MediaStream, camera: MediaStreamTrack, landscape: boolean): Promise<void> {
-    const native = await requestNativeFrame(camera, landscape);
-    if (stream !== this.localStream) return;
     const previous = stream.getVideoTracks()[0];
+    const native = await requestNativeFrame(camera, landscape, previous === camera ? this.localVideo : undefined);
+    if (stream !== this.localStream) return;
     const oldFrame = this.frame;
     let next: CameraFrame | null = null;
     try {
